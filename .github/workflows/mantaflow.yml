@@ -19,7 +19,7 @@ on:
         description: 'Publish fast preview, then reuse SAME baked gas for final'
         type: choice
         options: [preview-and-final, preview-only]
-        default: preview-and-final
+        default: preview-only
 permissions:
   contents: write
 concurrency:
@@ -69,6 +69,7 @@ jobs:
               os.makedirs(work,exist_ok=True)
               bpy.ops.wm.read_factory_settings(use_empty=True)
               s=bpy.context.scene
+              s.frame_set(0)
               s.frame_end=144
               s.render.fps=24
               s.render.engine='CYCLES'
@@ -94,7 +95,9 @@ jobs:
               g.cache_frame_start=1
               g.cache_frame_end=144
               g.cache_type='ALL'
-              g.cache_directory=work+'/cache'
+              cache_dir=os.path.abspath(os.path.join(work,'cache'))
+              os.makedirs(cache_dir,exist_ok=True)
+              g.cache_directory=cache_dir
               g.cache_data_format='UNI'
               g.use_noise=False
               g.vorticity=1.2+random.random()*0.4
@@ -160,10 +163,10 @@ jobs:
               d.select_set(True)
               bpy.context.view_layer.objects.active=d
               s.frame_set(1)
-              bpy.ops.wm.save_as_mainfile(filepath=work+'/scene.blend')
+              bpy.ops.wm.save_as_mainfile(filepath=work+'/scene.blend',relative_remap=False)
               print('BAKE BEGIN '+name,flush=True)
               bpy.ops.fluid.bake_all()
-              cache=bpy.path.abspath(g.cache_directory)
+              cache=cache_dir
               print('CACHE '+cache,flush=True)
               assert any(files for root,dirs,files in os.walk(cache)), 'Missing physics cache'
               print('BAKE COMPLETE '+name,flush=True)
