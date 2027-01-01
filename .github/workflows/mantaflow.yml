@@ -18,8 +18,8 @@ on:
       quality:
         description: 'Publish fast preview, then reuse SAME baked gas for final'
         type: choice
-        options: [preview-and-final, preview-only]
-        default: preview-only
+        options: [init-only, preview-only, preview-and-final]
+        default: init-only
 permissions:
   contents: write
 concurrency:
@@ -44,10 +44,43 @@ jobs:
           wget -q https://download.blender.org/release/Blender3.6/blender-3.6.23-linux-x64.tar.xz
           tar -xf blender-3.6.23-linux-x64.tar.xz
           echo "$PWD/blender-3.6.23-linux-x64" >> "$GITHUB_PATH"
+      - name: Validate minimal domain initialization without bake
+        run: |
+          cat > init.py <<'PY'
+          import bpy, os, tempfile, json
+          bpy.ops.wm.read_factory_settings(use_empty=True)
+          scene=bpy.context.scene
+          scene.frame_start=1
+          scene.frame_end=144
+          bpy.ops.mesh.primitive_cube_add(size=10,location=(0,0,4))
+          domain=bpy.context.object
+          assert domain.name in scene.objects
+          modifier=domain.modifiers.new('Initialization probe','FLUID')
+          modifier.fluid_type='DOMAIN'
+          settings=modifier.domain_settings
+          assert settings is not None, 'Domain settings missing'
+          settings.domain_type='GAS'
+          settings.resolution_max=16
+          settings.cache_type='ALL'
+          settings.cache_directory=tempfile.mkdtemp(prefix='gas-init-')
+          settings.cache_frame_start=1
+          settings.cache_frame_end=144
+          assert os.path.isabs(settings.cache_directory)
+          assert settings.as_pointer() and modifier.as_pointer()
+          print('INIT BEFORE FRAME',json.dumps({'frame':scene.frame_current,'linked':domain.name in scene.objects,'settings_pointer':bool(settings.as_pointer()),'cache':settings.cache_directory}),flush=True)
+          scene.frame_set(1)
+          bpy.context.view_layer.update()
+          evaluated=domain.evaluated_get(bpy.context.evaluated_depsgraph_get())
+          assert evaluated.modifiers[modifier.name].domain_settings is not None
+          print('INIT PASS: linked domain, absolute cache, dependency graph and frame_set(1); no bake',flush=True)
+          PY
+          blender -b -t 4 --python-exit-code 1 --python init.py
       - name: Prepare release for incremental direct MP4 delivery
+        if: inputs.quality != 'init-only'
         run: |
           gh release create "fireball-$GITHUB_RUN_ID" --title "Original Mantaflow Gas Effects" --notes "Original gas voxel simulations, no particle sprites or external assets. Preview is 360x640 at 8 fps; final is 1080x1920 at 24 fps, both 6 seconds. Final reuses baked gas. Batch is bounded by Actions six-hour limit; completed MP4s upload immediately."
       - name: Bake once per variation and publish preview then final
+        if: inputs.quality != 'init-only'
         run: |
           cat > blast.py <<'PY'
           import bpy, os, math, random, subprocess, time
