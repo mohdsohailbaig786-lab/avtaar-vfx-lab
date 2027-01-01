@@ -1,9 +1,25 @@
 name: Mantaflow Massive Fireball
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/mantaflow.yml'
+    inputs:
+      effect:
+        description: 'Original gas effect preset'
+        type: choice
+        options: [fireball, ground-burst, smoke-plume]
+        default: fireball
+      seed:
+        description: 'Variation seed; increment for a new original blast'
+        default: '1'
+        type: string
+      count:
+        description: 'Batch 1-50; bounded by six-hour runner budget'
+        default: '1'
+        type: string
+      quality:
+        description: 'Publish fast preview, then reuse SAME baked gas for final'
+        type: choice
+        options: [preview-and-final, preview-only]
+        default: preview-and-final
 permissions:
   contents: write
 concurrency:
@@ -13,138 +29,166 @@ jobs:
   render:
     runs-on: ubuntu-22.04
     timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      EFFECT: ${{ inputs.effect }}
+      SEED: ${{ inputs.seed }}
+      COUNT: ${{ inputs.count }}
+      QUALITY: ${{ inputs.quality }}
     steps:
-      - name: Install Blender and FFmpeg
+      - name: Install official Blender with bundled color management
         run: |
-          sudo apt-get update
-          sudo apt-get install -y blender ffmpeg
-          blender --version
-      - name: Create original physics scene and render
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg libxi6 libxrender1 libxxf86vm1 libgl1
+          wget -q https://download.blender.org/release/Blender3.6/blender-3.6.23-linux-x64.tar.xz
+          tar -xf blender-3.6.23-linux-x64.tar.xz
+          echo "$PWD/blender-3.6.23-linux-x64" >> "$GITHUB_PATH"
+      - name: Prepare release for incremental direct MP4 delivery
+        run: |
+          gh release create "fireball-$GITHUB_RUN_ID" --title "Original Mantaflow Gas Effects" --notes "Original gas voxel simulations, no particle sprites or external assets. Preview is 360x640 at 8 fps; final is 1080x1920 at 24 fps, both 6 seconds. Final reuses baked gas. Batch is bounded by Actions six-hour limit; completed MP4s upload immediately."
+      - name: Bake once per variation and publish preview then final
         run: |
           cat > blast.py <<'PY'
-          import bpy, math, os
+          import bpy, os, math, random, subprocess, time
           from mathutils import Vector
-          bpy.ops.wm.read_factory_settings(use_empty=True)
-          s=bpy.context.scene
-          s.frame_start=1
-          s.frame_end=144
-          s.render.fps=24
-          s.render.resolution_x=1080
-          s.render.resolution_y=1920
-          s.render.resolution_percentage=100
-          s.render.engine='CYCLES'
-          s.cycles.device='CPU'
-          s.cycles.samples=16
-          s.cycles.use_denoising=True
-          s.world=bpy.data.worlds.new('Night')
-          s.world.use_nodes=True
-          s.world.node_tree.nodes['Background'].inputs[0].default_value=(0.006,0.009,0.016,1)
-          s.world.node_tree.nodes['Background'].inputs[1].default_value=0.15
-          s.view_settings.view_transform='Filmic'
-          s.view_settings.look='Medium High Contrast'
-          bpy.ops.mesh.primitive_cube_add(size=2, location=(0,0,6))
-          d=bpy.context.object
-          d.name='Mantaflow voxel fire smoke domain'
-          d.scale=(5,5,7)
-          bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
-          m=d.modifiers.new('Gas physics','FLUID')
-          m.fluid_type='DOMAIN'
-          bpy.context.view_layer.update()
-          g=m.domain_settings
-          g.domain_type='GAS'
-          g.resolution_max=112
-          g.cache_frame_start=1
-          g.cache_frame_end=144
-          g.cache_type='ALL'
-          g.cache_directory=os.path.abspath('gas-cache')
-          g.cache_data_format='UNI'
-          g.use_noise=False
-          g.vorticity=1.4
-          g.burning_rate=0.8
-          g.flame_smoke=1.5
-          g.flame_vorticity=1.2
-          g.flame_max_temp=3
-          g.alpha=1.5
-          g.beta=1.2
-          g.timesteps_max=6
-          mat=bpy.data.materials.new('Simulated density and temperature volume')
-          mat.use_nodes=True
-          nt=mat.node_tree
-          nt.nodes.clear()
-          out=nt.nodes.new('ShaderNodeOutputMaterial')
-          v=nt.nodes.new('ShaderNodeVolumePrincipled')
-          v.inputs['Density'].default_value=4
-          v.inputs['Color'].default_value=(0.13,0.14,0.16,1)
-          v.inputs['Blackbody Intensity'].default_value=1.6
-          v.inputs['Temperature'].default_value=1500
-          nt.links.new(v.outputs['Volume'],out.inputs['Volume'])
-          d.data.materials.append(mat)
-          bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3,radius=1.35,location=(0,0,0.7))
-          e=bpy.context.object
-          e.name='Single original gas ignition source'
-          f=e.modifiers.new('Fire and smoke emission','FLUID')
-          f.fluid_type='FLOW'
-          bpy.context.view_layer.update()
-          fs=f.flow_settings
-          fs.flow_type='BOTH'
-          fs.flow_behavior='INFLOW'
-          fs.fuel_amount=2.5
-          fs.density=1.5
-          fs.temperature=2
-          fs.use_initial_velocity=True
-          fs.velocity_normal=6
-          fs.velocity_coord=(0,0,4)
-          fs.use_inflow=True
-          fs.keyframe_insert(data_path='use_inflow',frame=1)
-          fs.keyframe_insert(data_path='use_inflow',frame=7)
-          fs.use_inflow=False
-          fs.keyframe_insert(data_path='use_inflow',frame=8)
-          for fc in e.animation_data.action.fcurves:
-              for k in fc.keyframe_points:k.interpolation='CONSTANT'
-          e.hide_render=True
-          bpy.ops.mesh.primitive_plane_add(size=200,location=(0,0,-0.95))
-          floor=bpy.context.object
-          floor.name='Original ground'
-          ma=bpy.data.materials.new('Charcoal ground')
-          ma.diffuse_color=(0.035,0.045,0.06,1)
-          floor.data.materials.append(ma)
-          bpy.ops.object.camera_add(location=(17,-29,12))
-          cam=bpy.context.object
-          cam.rotation_euler=(Vector((0,0,5.3))-cam.location).to_track_quat('-Z','Y').to_euler()
-          cam.data.type='ORTHO'
-          cam.data.ortho_scale=20
-          s.camera=cam
-          bpy.ops.object.light_add(type='AREA',location=(1,-4,12))
-          bpy.context.object.data.energy=1600
-          bpy.context.object.data.shape='DISK'
-          bpy.context.object.data.size=8
-          bpy.ops.object.light_add(type='AREA',location=(-4,4,9))
-          bpy.context.object.data.energy=2200
-          bpy.context.object.data.color=(0.3,0.45,1)
-          bpy.context.object.data.size=6
-          s.render.image_settings.file_format='PNG'
-          s.render.filepath=os.path.abspath('frames/frame_')
-          os.makedirs('frames',exist_ok=True)
-          bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath('blast.blend'))
-          bpy.context.view_layer.objects.active=d
-          d.select_set(True)
-          s.frame_set(1)
-          print('BAKING REAL MANTAFLOW GAS',flush=True)
-          bpy.ops.fluid.bake_all()
-          assert any(files for root,dirs,files in os.walk('gas-cache')), 'No simulation cache produced'
-          print('BAKE COMPLETE; RENDERING',flush=True)
-          bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath('blast.blend'))
-          bpy.ops.render.render(animation=True)
+          seed=int(os.environ['SEED'])
+          count=int(os.environ['COUNT'])
+          assert 1<=count<=50
+          preset=os.environ['EFFECT']
+          quality=os.environ['QUALITY']
+          start=time.time()
+          tag='fireball-'+os.environ['GITHUB_RUN_ID']
+          def publish(file):
+              subprocess.run(['gh','release','upload',tag,file,'--clobber'],check=True)
+          for idx in range(count):
+              if time.time()-start>18000: raise RuntimeError('Quota safety budget reached; earlier MP4s remain in release')
+              random.seed(seed+idx)
+              name=preset+'-'+str(seed+idx)
+              work=os.path.abspath(name)
+              os.makedirs(work,exist_ok=True)
+              bpy.ops.wm.read_factory_settings(use_empty=True)
+              s=bpy.context.scene
+              s.frame_end=144
+              s.render.fps=24
+              s.render.engine='CYCLES'
+              s.cycles.device='CPU'
+              s.cycles.use_denoising=True
+              s.view_settings.view_transform='Filmic'
+              s.world=bpy.data.worlds.new('Night')
+              s.world.use_nodes=True
+              bg=s.world.node_tree.nodes['Background']
+              bg.inputs[0].default_value=(0.009,0.013,0.022,1)
+              bg.inputs[1].default_value=0.15
+              bpy.ops.mesh.primitive_cube_add(size=2,location=(0,0,6))
+              d=bpy.context.object
+              d.name='True Mantaflow gas domain'
+              d.scale=(5,5,7)
+              bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
+              mod=d.modifiers.new('Voxel gas','FLUID')
+              mod.fluid_type='DOMAIN'
+              bpy.context.view_layer.update()
+              g=mod.domain_settings
+              g.domain_type='GAS'
+              g.resolution_max=96
+              g.cache_frame_start=1
+              g.cache_frame_end=144
+              g.cache_type='ALL'
+              g.cache_directory=work+'/cache'
+              g.cache_data_format='UNI'
+              g.use_noise=False
+              g.vorticity=1.2+random.random()*0.4
+              g.burning_rate=0.6
+              g.flame_smoke=1.5
+              g.flame_vorticity=1.3
+              g.alpha=1.5
+              g.beta=1.2
+              g.timesteps_max=6
+              mat=bpy.data.materials.new('Physics density flame temperature')
+              mat.use_nodes=True
+              nt=mat.node_tree
+              nt.nodes.clear()
+              out=nt.nodes.new('ShaderNodeOutputMaterial')
+              v=nt.nodes.new('ShaderNodeVolumePrincipled')
+              v.inputs['Density'].default_value=3
+              v.inputs['Color'].default_value=(0.16,0.17,0.19,1)
+              v.inputs['Blackbody Intensity'].default_value=1.8
+              v.inputs['Temperature'].default_value=1500
+              nt.links.new(v.outputs['Volume'],out.inputs['Volume'])
+              d.data.materials.append(mat)
+              bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3,radius=1.4,location=(0,0,0.7))
+              e=bpy.context.object
+              e.name='Original gas ignition'
+              fm=e.modifiers.new('Gas injection','FLUID')
+              fm.fluid_type='FLOW'
+              bpy.context.view_layer.update()
+              f=fm.flow_settings
+              f.flow_type='SMOKE' if preset=='smoke-plume' else 'BOTH'
+              f.flow_behavior='INFLOW'
+              f.fuel_amount=2.3+random.random()*0.4
+              f.density=1.5
+              f.temperature=2
+              f.use_initial_velocity=True
+              f.velocity_normal=5+random.random()*2
+              f.velocity_coord=(0,0,4 if preset!='ground-burst' else 2)
+              f.use_inflow=True
+              f.keyframe_insert(data_path='use_inflow',frame=1)
+              f.keyframe_insert(data_path='use_inflow',frame=7 if preset!='smoke-plume' else 35)
+              f.use_inflow=False
+              f.keyframe_insert(data_path='use_inflow',frame=8 if preset!='smoke-plume' else 36)
+              for fc in e.animation_data.action.fcurves:
+                  for k in fc.keyframe_points:k.interpolation='CONSTANT'
+              e.hide_render=True
+              bpy.ops.mesh.primitive_plane_add(size=200,location=(0,0,-0.95))
+              ma=bpy.data.materials.new('Original charcoal ground')
+              ma.diffuse_color=(0.035,0.045,0.06,1)
+              bpy.context.object.data.materials.append(ma)
+              bpy.ops.object.camera_add(location=(17,-29,12))
+              cam=bpy.context.object
+              cam.rotation_euler=(Vector((0,0,5.3))-cam.location).to_track_quat('-Z','Y').to_euler()
+              cam.data.type='ORTHO'
+              cam.data.ortho_scale=20
+              s.camera=cam
+              for pos,power,col in [((1,-4,12),1600,(1,0.8,0.6)),((-4,4,9),2200,(0.3,0.45,1))]:
+                  bpy.ops.object.light_add(type='AREA',location=pos)
+                  li=bpy.context.object
+                  li.data.energy=power
+                  li.data.color=col
+                  li.data.size=8
+                  li.rotation_euler=(Vector((0,0,3))-li.location).to_track_quat('-Z','Y').to_euler()
+              bpy.ops.object.select_all(action='DESELECT')
+              d.select_set(True)
+              bpy.context.view_layer.objects.active=d
+              s.frame_set(1)
+              bpy.ops.wm.save_as_mainfile(filepath=work+'/scene.blend')
+              print('BAKE BEGIN '+name,flush=True)
+              bpy.ops.fluid.bake_all()
+              assert any(files for root,dirs,files in os.walk(g.cache_directory)), 'Missing physics cache'
+              print('BAKE COMPLETE '+name,flush=True)
+              bpy.ops.wm.save_as_mainfile(filepath=work+'/scene.blend')
+              def render(label,w,h,samples,step):
+                  folder=work+'/'+label
+                  os.makedirs(folder,exist_ok=True)
+                  s.render.resolution_x=w
+                  s.render.resolution_y=h
+                  s.render.resolution_percentage=100
+                  s.cycles.samples=samples
+                  s.frame_step=step
+                  s.render.image_settings.file_format='PNG'
+                  s.render.filepath=folder+'/frame_'
+                  bpy.ops.render.render(animation=True)
+                  import glob
+                  files=sorted(glob.glob(folder+'/frame_*.png'))
+                  assert len(files)==144//step, 'Incomplete frame sequence'
+                  listing=folder+'/frames.txt'
+                  with open(listing,'w') as out:
+                      for p in files:out.write("file '"+p+"'\n")
+                  mp4=work+'/'+name+'-'+label+'.mp4'
+                  subprocess.run(['ffmpeg','-y','-r',str(24//step),'-f','concat','-safe','0','-i',listing,'-c:v','libx264','-crf','18','-pix_fmt','yuv420p','-movflags','+faststart',mp4],check=True)
+                  subprocess.run(['ffprobe','-v','error','-show_entries','stream=width,height,nb_frames','-show_entries','format=duration',mp4],check=True)
+                  publish(mp4)
+                  print('PUBLISHED '+mp4,flush=True)
+              render('preview',360,640,6,3)
+              if quality=='preview-and-final':render('final',1080,1920,16,1)
           PY
           timeout 19500 blender -b -t 4 --python-exit-code 1 --python blast.py
-      - name: Encode vertical mobile MP4
-        run: |
-          test "$(find frames -name '*.png' | wc -l)" -eq 144
-          ffmpeg -y -framerate 24 -i frames/frame_%04d.png -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -movflags +faststart massive-fireball.mp4
-          ffprobe -v error -show_entries stream=width,height,nb_frames -show_entries format=duration massive-fireball.mp4
-      - name: Publish direct MP4 release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          gh release create "fireball-${{ github.run_id }}" massive-fireball.mp4 --title "Original Mantaflow Fireball" --notes "Original voxel gas fire and smoke simulation. 1080x1920, 24 fps, 6 seconds. No particle sprites or external assets."
