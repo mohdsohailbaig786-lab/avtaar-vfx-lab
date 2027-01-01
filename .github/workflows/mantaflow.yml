@@ -18,8 +18,8 @@ on:
       quality:
         description: 'Publish fast preview, then reuse SAME baked gas for final'
         type: choice
-        options: [init-only, preview-only, preview-and-final]
-        default: init-only
+        options: [init-only, preview-only, final-only]
+        default: preview-only
 permissions:
   contents: write
 concurrency:
@@ -102,7 +102,7 @@ jobs:
               os.makedirs(work,exist_ok=True)
               bpy.ops.wm.read_factory_settings(use_empty=True)
               s=bpy.context.scene
-              s.frame_set(0)
+              s.frame_start=1
               s.frame_end=144
               s.render.fps=24
               s.render.engine='CYCLES'
@@ -124,7 +124,7 @@ jobs:
               bpy.context.view_layer.update()
               g=mod.domain_settings
               g.domain_type='GAS'
-              g.resolution_max=96
+              g.resolution_max=72
               g.cache_frame_start=1
               g.cache_frame_end=144
               g.cache_type='ALL'
@@ -132,7 +132,9 @@ jobs:
               os.makedirs(cache_dir,exist_ok=True)
               g.cache_directory=cache_dir
               g.cache_data_format='UNI'
-              g.use_noise=False
+              g.use_noise=True
+              g.noise_scale=2
+              g.use_dissolve_smoke=False
               g.vorticity=1.2+random.random()*0.4
               g.burning_rate=0.25
               g.time_scale=0.65
@@ -153,7 +155,7 @@ jobs:
               v.inputs['Temperature'].default_value=1500
               nt.links.new(v.outputs['Volume'],out.inputs['Volume'])
               d.data.materials.append(mat)
-              bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3,radius=1.4,location=(0,0,0.7))
+              bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3,radius=1.7,location=(0,0,0.7))
               e=bpy.context.object
               e.name='Original gas ignition'
               fm=e.modifiers.new('Gas injection','FLUID')
@@ -164,15 +166,15 @@ jobs:
               f.flow_behavior='INFLOW'
               f.fuel_amount=2.3+random.random()*0.4
               f.density=1.5
-              f.temperature=2
+              f.temperature=3
               f.use_initial_velocity=True
               f.velocity_normal=3+random.random()
               f.velocity_coord=(0,0,2 if preset!='ground-burst' else 1)
               f.use_inflow=True
               f.keyframe_insert(data_path='use_inflow',frame=1)
-              f.keyframe_insert(data_path='use_inflow',frame=24 if preset!='smoke-plume' else 35)
+              f.keyframe_insert(data_path='use_inflow',frame=120)
               f.use_inflow=False
-              f.keyframe_insert(data_path='use_inflow',frame=25 if preset!='smoke-plume' else 36)
+              f.keyframe_insert(data_path='use_inflow',frame=121)
               for fc in e.animation_data.action.fcurves:
                   for k in fc.keyframe_points:k.interpolation='CONSTANT'
               e.hide_render=True
@@ -227,8 +229,8 @@ jobs:
                   subprocess.run(['ffprobe','-v','error','-show_entries','stream=width,height,nb_frames','-show_entries','format=duration',mp4],check=True)
                   publish(mp4)
                   print('PUBLISHED '+mp4,flush=True)
-              render('preview',360,640,6,3)
-              if quality=='preview-and-final':render('final',1080,1920,16,1)
+              if quality=='preview-only':render('preview',360,640,6,3)
+              if quality=='final-only':render('final',1080,1920,16,1)
           PY
           timeout 19500 blender -b -t 4 --python-exit-code 1 --python blast.py
           
