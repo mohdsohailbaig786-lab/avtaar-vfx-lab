@@ -163,7 +163,9 @@ jobs:
               bpy.ops.wm.save_as_mainfile(filepath=work+'/scene.blend')
               print('BAKE BEGIN '+name,flush=True)
               bpy.ops.fluid.bake_all()
-              assert any(files for root,dirs,files in os.walk(g.cache_directory)), 'Missing physics cache'
+              cache=bpy.path.abspath(g.cache_directory)
+              print('CACHE '+cache,flush=True)
+              assert any(files for root,dirs,files in os.walk(cache)), 'Missing physics cache'
               print('BAKE COMPLETE '+name,flush=True)
               bpy.ops.wm.save_as_mainfile(filepath=work+'/scene.blend')
               def render(label,w,h,samples,step):
