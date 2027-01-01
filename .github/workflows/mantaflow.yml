@@ -18,8 +18,8 @@ on:
       quality:
         description: 'Publish fast preview, then reuse SAME baked gas for final'
         type: choice
-        options: [init-only, preview-only, final-only]
-        default: preview-only
+        options: [init-only, preview-only, gated-final]
+        default: gated-final
 permissions:
   contents: write
 concurrency:
@@ -120,8 +120,8 @@ jobs:
               d.scale=(5,5,7)
               bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
               mod=d.modifiers.new('Voxel gas','FLUID')
+              mod.show_viewport=False
               mod.fluid_type='DOMAIN'
-              bpy.context.view_layer.update()
               g=mod.domain_settings
               g.domain_type='GAS'
               g.resolution_max=72
@@ -131,13 +131,12 @@ jobs:
               cache_dir=os.path.abspath(os.path.join(work,'cache'))
               os.makedirs(cache_dir,exist_ok=True)
               g.cache_directory=cache_dir
-              g.cache_data_format='UNI'
-              g.use_noise=True
+              g.cache_data_format='OPENVDB'
+              g.use_noise=False
               g.noise_scale=2
               g.use_dissolve_smoke=False
               g.vorticity=1.2+random.random()*0.4
               g.burning_rate=0.25
-              g.time_scale=0.65
               g.flame_smoke=2.5
               g.flame_vorticity=1.3
               g.alpha=0.7
@@ -160,7 +159,6 @@ jobs:
               e.name='Original gas ignition'
               fm=e.modifiers.new('Gas injection','FLUID')
               fm.fluid_type='FLOW'
-              bpy.context.view_layer.update()
               f=fm.flow_settings
               f.flow_type='SMOKE' if preset=='smoke-plume' else 'BOTH'
               f.flow_behavior='INFLOW'
@@ -171,12 +169,6 @@ jobs:
               f.velocity_normal=3+random.random()
               f.velocity_coord=(0,0,2 if preset!='ground-burst' else 1)
               f.use_inflow=True
-              f.keyframe_insert(data_path='use_inflow',frame=1)
-              f.keyframe_insert(data_path='use_inflow',frame=120)
-              f.use_inflow=False
-              f.keyframe_insert(data_path='use_inflow',frame=121)
-              for fc in e.animation_data.action.fcurves:
-                  for k in fc.keyframe_points:k.interpolation='CONSTANT'
               e.hide_render=True
               bpy.ops.mesh.primitive_plane_add(size=200,location=(0,0,-0.95))
               ma=bpy.data.materials.new('Original charcoal ground')
@@ -198,7 +190,12 @@ jobs:
               bpy.ops.object.select_all(action='DESELECT')
               d.select_set(True)
               bpy.context.view_layer.objects.active=d
+              assert d.name in s.objects and e.name in s.objects
+              assert g.as_pointer() and f.as_pointer() and os.path.isabs(cache_dir)
+              mod.show_viewport=True
+              print('FULL INIT: linked domain and flow, absolute cache, settings ready',flush=True)
               s.frame_set(1)
+              print('FULL INIT PASS',flush=True)
               bpy.ops.wm.save_as_mainfile(filepath=work+'/scene.blend',relative_remap=False)
               print('BAKE BEGIN '+name,flush=True)
               bpy.ops.fluid.bake_all()
@@ -229,8 +226,22 @@ jobs:
                   subprocess.run(['ffprobe','-v','error','-show_entries','stream=width,height,nb_frames','-show_entries','format=duration',mp4],check=True)
                   publish(mp4)
                   print('PUBLISHED '+mp4,flush=True)
-              if quality=='preview-only':render('preview',360,640,6,3)
-              if quality=='final-only':render('final',1080,1920,16,1)
+              render('preview',360,640,6,3)
+              for second in (1,3,5):
+                  image=work+'/'+name+'-checkpoint-'+str(second)+'s.png'
+                  subprocess.run(['ffmpeg','-y','-ss',str(second),'-i',work+'/'+name+'-preview.mp4','-frames:v','1',image],check=True)
+                  publish(image)
+              if quality=='gated-final':
+                  print('WAITING FOR VISUAL APPROVAL: release title must end with Preview approved',flush=True)
+                  approved=False
+                  for attempt in range(120):
+                      title=subprocess.check_output(['gh','release','view',tag,'--json','name','--jq','.name'],text=True).strip()
+                      if title.endswith('Preview approved'):
+                          approved=True
+                          break
+                      time.sleep(30)
+                  if not approved: raise RuntimeError('Visual approval absent; final not rendered')
+                  render('final',1080,1920,16,1)
           PY
           timeout 19500 blender -b -t 4 --python-exit-code 1 --python blast.py
           
